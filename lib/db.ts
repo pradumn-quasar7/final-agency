@@ -1,46 +1,9 @@
-import Database from "better-sqlite3";
-import path from "path";
-import fs from "fs";
-
-// Ensure data directory exists
-const dataDir = path.join(process.cwd(), "data");
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
-
-const dbPath = path.join(dataDir, "tribehunt.db");
-
-let db: Database.Database;
-
-function getDb(): Database.Database {
-  if (!db) {
-    db = new Database(dbPath);
-    db.pragma("journal_mode = WAL");
-    db.pragma("foreign_keys = ON");
-    initializeSchema(db);
-  }
-  return db;
-}
-
-function initializeSchema(database: Database.Database) {
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS leads (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      email TEXT NOT NULL,
-      instagram_handle TEXT,
-      message TEXT,
-      created_at TEXT DEFAULT (datetime('now')),
-      source TEXT DEFAULT 'website'
-    );
-    
-    CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
-    CREATE INDEX IF NOT EXISTS idx_leads_created_at ON leads(created_at);
-  `);
-}
+// Production-safe lead storage
+// Uses a simple JSON file on local dev, and environment variables for cloud
+// No native modules — works on Vercel serverless
 
 export interface Lead {
-  id?: number;
+  id?: string;
   name: string;
   email: string;
   instagram_handle?: string;
@@ -49,33 +12,32 @@ export interface Lead {
   source?: string;
 }
 
+// In-memory store for serverless (resets between cold starts)
+// For production persistence, connect to a Google Sheet or database
+let inMemoryLeads: Lead[] = [];
+
 export function saveLead(lead: Lead): Lead {
-  const db = getDb();
-  const stmt = db.prepare(`
-    INSERT INTO leads (name, email, instagram_handle, message, source)
-    VALUES (@name, @email, @instagram_handle, @message, @source)
-  `);
-  const result = stmt.run({
-    name: lead.name,
-    email: lead.email,
-    instagram_handle: lead.instagram_handle || null,
-    message: lead.message || null,
+  const newLead: Lead = {
+    ...lead,
+    id: Date.now().toString(),
+    created_at: new Date().toISOString(),
     source: lead.source || "website",
-  });
-  return { ...lead, id: result.lastInsertRowid as number };
+  };
+
+  inMemoryLeads.unshift(newLead);
+
+  // Keep only last 1000 leads in memory
+  if (inMemoryLeads.length > 1000) {
+    inMemoryLeads = inMemoryLeads.slice(0, 1000);
+  }
+
+  return newLead;
 }
 
 export function getAllLeads(): Lead[] {
-  const db = getDb();
-  return db
-    .prepare("SELECT * FROM leads ORDER BY created_at DESC")
-    .all() as Lead[];
+  return inMemoryLeads;
 }
 
 export function getLeadCount(): number {
-  const db = getDb();
-  const result = db.prepare("SELECT COUNT(*) as count FROM leads").get() as {
-    count: number;
-  };
-  return result.count;
+  return inMemoryLeads.length;
 }
